@@ -62,13 +62,7 @@ public class SourceTest {
                 "}";
 
         DynamicCompiler dynamicCompiler = new DynamicCompiler();
-        try {
-            if (DynamicCompiler.isJava9OrAbove())//if java module present
-            {
-                dynamicCompiler.addCompilerOption(DynamicCompilerOption.ADD_EXPORTS, "java.base/java.time=ALL-UNNAMED");
-            }
-        } catch (Exception ignored) {
-        }
+        dynamicCompiler.addCompilerOption(DynamicCompilerOption.ADD_EXPORTS, "java.base/java.time=ALL-UNNAMED");
         dynamicCompiler.addSource("org.dvare.dynamic.DateUtil", sourceCode);
         Map<String, Class<?>> compiled = dynamicCompiler.build();
         Class<?> dateUtilClass = compiled.get("org.dvare.dynamic.DateUtil");

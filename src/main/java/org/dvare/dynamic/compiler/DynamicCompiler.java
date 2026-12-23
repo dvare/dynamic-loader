@@ -143,12 +143,7 @@ public class DynamicCompiler {
     }
 
     public static boolean isJava9OrAbove() {
-        String version = System.getProperty("java.version");
-        if (version.startsWith("1.8")) {
-            return false;
-        }
-        int majorVersion = Integer.parseInt(version.split("\\.")[0]);
-        return majorVersion >= 9;
+        return Runtime.version().feature() >= 9;
     }
 
     public Map<String, Class<?>> build() throws DynamicCompilerException {
@@ -159,13 +154,6 @@ public class DynamicCompiler {
         if (!classpath.trim().isEmpty()) {
             options.add("-classpath");
             options.add(classpath);
-        }
-
-        try {
-            if (isJava9OrAbove()) {
-                importBaseModule();
-            }
-        } catch (Exception ignored) {
         }
 
         JavaFileManager fileManager = new DynamicJavaFileManager(standardFileManager, classLoader);
@@ -213,18 +201,6 @@ public class DynamicCompiler {
 
 
     }
-
-    private void importBaseModule() {
-        options.add(DynamicCompilerOption.ADD_EXPORTS.toString());
-        options.add("java.base/java.lang=ALL-UNNAMED");
-        options.add(DynamicCompilerOption.ADD_EXPORTS.toString());
-        options.add("java.base/java.util=ALL-UNNAMED");
-        options.add(DynamicCompilerOption.ADD_EXPORTS.toString());
-        options.add("java.base/java.io=ALL-UNNAMED");
-        options.add(DynamicCompilerOption.ADD_EXPORTS.toString());
-        options.add("java.base/java.net=ALL-UNNAMED");
-    }
-
 
     private List<String> diagnosticToString(List<Diagnostic<? extends JavaFileObject>> diagnostics) {
 

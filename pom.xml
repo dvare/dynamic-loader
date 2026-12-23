@@ -30,8 +30,7 @@
 
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <maven.compiler.source>1.8</maven.compiler.source>
-    <maven.compiler.target>1.8</maven.compiler.target>
+    <maven.compiler.release>17</maven.compiler.release>
     <maven-compiler-plugin.version>3.16.0</maven-compiler-plugin.version>
     <maven-deploy-plugin.version>3.2.0</maven-deploy-plugin.version>
     <maven-jar-plugin.version>3.5.1</maven-jar-plugin.version>
@@ -121,8 +120,6 @@
         <version>${maven-compiler-plugin.version}</version>
         <configuration>
           <verbose>true</verbose>
-          <source>${maven.compiler.source}</source>
-          <target>${maven.compiler.target}</target>
           <showWarnings>true</showWarnings>
         </configuration>
       </plugin>

@@ -90,7 +90,7 @@ public class MemoryFileManager extends ForwardingJavaFileManager<JavaFileManager
     public boolean hasLocation(Location location) {
         return (location == StandardLocation.SOURCE_PATH
                 || location == StandardLocation.CLASS_PATH
-                || location == StandardLocation.PLATFORM_CLASS_PATH);
+                || super.hasLocation(location));
     }
 
     @Override
