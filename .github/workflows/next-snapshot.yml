@@ -1,0 +1,49 @@
+name: Prepare next snapshot
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency: prepare-next-snapshot
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Increment the last version component and test
+        run: |
+          mvn -B -ntp org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
+            -DnextSnapshot=true -DgenerateBackupPoms=false
+          mvn -B -ntp clean verify
+
+      - name: Propose the new POM version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c 'import xml.etree.ElementTree as ET; print(ET.parse("pom.xml").findtext("{*}version"))')
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+-SNAPSHOT$ ]]
+          branch="release/prepare-$version"
+          title="Prepare $version"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$branch"
+          git commit -m "$title" -- pom.xml
+          gh auth setup-git
+          git push origin "$branch"
+          echo "Review the version change at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/master...$branch?expand=1" >> "$GITHUB_STEP_SUMMARY"
+          gh pr create --base master --head "$branch" --title "$title" \
+            --body "Update pom.xml to $version. Merge before publishing this snapshot."

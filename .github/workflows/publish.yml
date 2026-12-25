@@ -1,0 +1,70 @@
+name: Publish to Maven Central
+run-name: Maven Central ${{ inputs.version }} (${{ inputs.upload && 'stage' || 'dry run' }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version (for example 3.1 or 3.1.1)
+        required: true
+        type: string
+      upload:
+        description: Upload to Central for validation and manual publication
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: maven-central
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: maven-central
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          server-id: central
+          server-username: CENTRAL_USERNAME
+          server-password: CENTRAL_PASSWORD
+
+      - name: Set the release version in the runner checkout
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::Use a numeric version such as 3.1 or 3.1.1"
+            exit 1
+          fi
+          mvn -B -ntp org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
+            -DnewVersion="$VERSION" -DgenerateBackupPoms=false
+
+      - name: Run tests
+        run: mvn -B -ntp clean test
+
+      - name: Sign and bundle the release
+        env:
+          MAVEN_GPG_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          CENTRAL_USERNAME: ${{ inputs.upload && secrets.CENTRAL_USERNAME || '' }}
+          CENTRAL_PASSWORD: ${{ inputs.upload && secrets.CENTRAL_PASSWORD || '' }}
+          SKIP_UPLOAD: ${{ !inputs.upload }}
+        run: |
+          : "${MAVEN_GPG_KEY:?Missing GPG_PRIVATE_KEY}"
+          : "${MAVEN_GPG_PASSPHRASE:?Missing GPG_PASSPHRASE}"
+          if [[ "$SKIP_UPLOAD" == false ]]; then
+            : "${CENTRAL_USERNAME:?Missing Central token username}"
+            : "${CENTRAL_PASSWORD:?Missing Central token password}"
+          fi
+          mvn -B -ntp -Prelease -DskipTests -DskipUpload="$SKIP_UPLOAD" deploy

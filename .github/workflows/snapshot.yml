@@ -1,0 +1,50 @@
+name: Publish snapshot
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-snapshot
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: maven-central
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          server-id: central
+          server-username: CENTRAL_USERNAME
+          server-password: CENTRAL_PASSWORD
+
+      - name: Check snapshot version and run tests
+        run: |
+          version=$(python3 -c 'import xml.etree.ElementTree as ET; print(ET.parse("pom.xml").findtext("{*}version"))')
+          if [[ ! "$version" =~ ^[0-9]+(\.[0-9]+)+-SNAPSHOT$ ]]; then
+            echo "::error::Expected a numeric version ending in -SNAPSHOT in pom.xml"
+            exit 1
+          fi
+          echo "Publishing $version from $GITHUB_SHA"
+          mvn -B -ntp clean verify
+
+      - name: Deploy to Central snapshots
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+        run: |
+          : "${CENTRAL_USERNAME:?Missing Central token username}"
+          : "${CENTRAL_PASSWORD:?Missing Central token password}"
+          mvn -B -ntp -DskipTests deploy \
+            -DaltSnapshotDeploymentRepository=central::https://central.sonatype.com/repository/maven-snapshots/
