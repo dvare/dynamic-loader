@@ -41,7 +41,24 @@ import java.net.URLClassLoader;
 import java.util.*;
 import java.util.stream.Stream;
 
-public class DynamicCompiler {
+public class DynamicCompiler implements AutoCloseable {
+    private List<CompilerDiagnostic> diagnostics = List.of();
+    private boolean closed;
+
+    public List<CompilerDiagnostic> getDiagnostics() {
+        return diagnostics;
+    }
+
+    @Override
+    public void close() throws java.io.IOException {
+        if (!closed) {
+            closed = true;
+            try (DynamicClassLoader loader = classLoader) {
+                standardFileManager.close();
+            }
+        }
+    }
+
     private static final Logger log = LoggerFactory.getLogger(DynamicCompiler.class);
     private final JavaCompiler javaCompiler;
     private final StandardJavaFileManager standardFileManager;
@@ -148,24 +165,30 @@ public class DynamicCompiler {
 
     public Map<String, Class<?>> build() throws DynamicCompilerException {
 
+        if (closed) {
+            throw new IllegalStateException("Compiler is closed");
+        }
+        diagnostics = List.of();
         errors.clear();
         warnings.clear();
 
+        List<String> buildOptions = new ArrayList<>(options);
         if (!classpath.trim().isEmpty()) {
-            options.add("-classpath");
-            options.add(classpath);
+            buildOptions.add("-classpath");
+            buildOptions.add(classpath);
         }
 
         JavaFileManager fileManager = new DynamicJavaFileManager(standardFileManager, classLoader);
 
         DiagnosticCollector<JavaFileObject> collector = new DiagnosticCollector<>();
-        JavaCompiler.CompilationTask task = javaCompiler.getTask(null, fileManager, collector, options, null, compilationUnits);
+        JavaCompiler.CompilationTask task = javaCompiler.getTask(null, fileManager, collector, buildOptions, null, compilationUnits);
 
 
         try {
 
             if (!compilationUnits.isEmpty()) {
                 boolean result = task.call();
+                diagnostics = collector.getDiagnostics().stream().map(CompilerDiagnostic::from).toList();
 
                 if (!result || collector.getDiagnostics().size() > 0) {
 

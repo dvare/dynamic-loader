@@ -23,6 +23,7 @@ THE SOFTWARE.*/
 
 package org.dvare.dynamic.exceptions;
 
+import org.dvare.dynamic.compiler.CompilerDiagnostic;
 import javax.tools.Diagnostic;
 import javax.tools.JavaFileObject;
 import java.util.*;
@@ -34,7 +35,7 @@ public class DynamicCompilerException extends Exception {
 
     public DynamicCompilerException(String message, List<Diagnostic<? extends JavaFileObject>> diagnostics) {
         super(message);
-        this.diagnostics = diagnostics;
+        this.diagnostics = List.copyOf(diagnostics);
     }
 
     public DynamicCompilerException(String message) {
@@ -43,6 +44,10 @@ public class DynamicCompilerException extends Exception {
 
     public DynamicCompilerException(Throwable cause) {
         super(cause);
+    }
+
+    public List<CompilerDiagnostic> getDiagnostics() {
+        return diagnostics == null ? List.of() : diagnostics.stream().map(CompilerDiagnostic::from).toList();
     }
 
     private List<Map<String, Object>> getErrorList() {
