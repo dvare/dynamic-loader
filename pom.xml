@@ -13,7 +13,7 @@
   <packaging>jar</packaging>
 
   <name>Dynamic Loader</name>
-  <url>http://dvare.org</url>
+  <url>https://github.com/dvare/dynamic-loader</url>
 
   <developers>
     <developer>
@@ -32,35 +32,15 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <maven.compiler.release>17</maven.compiler.release>
     <maven-compiler-plugin.version>3.16.0</maven-compiler-plugin.version>
-    <maven-deploy-plugin.version>3.2.0</maven-deploy-plugin.version>
     <maven-jar-plugin.version>3.5.1</maven-jar-plugin.version>
     <maven-javadoc-plugin.version>3.12.0</maven-javadoc-plugin.version>
     <maven-source-plugin.version>3.4.0</maven-source-plugin.version>
     <maven-surefire-plugin.version>3.7.0</maven-surefire-plugin.version>
-    <maven-release-plugin.version>3.3.1</maven-release-plugin.version>
   </properties>
 
-  <repositories>
-    <repository>
-      <id>maven-repo</id>
-      <url>http://repo1.maven.org/maven/</url>
-    </repository>
-
-    <repository>
-      <id>oss-sonatype-snapshots</id>
-      <name>oss-sonatype-snapshots</name>
-      <url>https://oss.sonatype.org/content/repositories/snapshots/</url>
-      <snapshots>
-        <enabled>true</enabled>
-      </snapshots>
-    </repository>
-
-  </repositories>
-
-
   <scm>
-    <connection>scm:git:git://github.com/dvare/dynamic-loader.git</connection>
-    <developerConnection>scm:git:git://github.com/dvare/dynamic-loader.git</developerConnection>
+    <connection>scm:git:https://github.com/dvare/dynamic-loader.git</connection>
+    <developerConnection>scm:git:https://github.com/dvare/dynamic-loader.git</developerConnection>
     <url>https://github.com/dvare/dynamic-loader</url>
   </scm>
 
@@ -69,17 +49,6 @@
     <url>https://github.com/dvare/dynamic-loader/issues</url>
   </issueManagement>
 
-
-  <distributionManagement>
-    <repository>
-      <id>ossrh</id>
-      <url>https://oss.sonatype.org/service/local/staging/deploy/maven2/</url>
-    </repository>
-    <snapshotRepository>
-      <id>ossrh</id>
-      <url>https://oss.sonatype.org/content/repositories/snapshots</url>
-    </snapshotRepository>
-  </distributionManagement>
 
   <licenses>
     <license>
@@ -170,13 +139,9 @@
                 <goals>
                   <goal>jar-no-fork</goal>
                 </goals>
-                <configuration>
-                  <classifier>sources</classifier>
-                </configuration>
               </execution>
             </executions>
           </plugin>
-
           <plugin>
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-javadoc-plugin</artifactId>
@@ -187,38 +152,17 @@
                 <goals>
                   <goal>jar</goal>
                 </goals>
-                <configuration>
-                  <classifier>javadoc</classifier>
-                </configuration>
               </execution>
             </executions>
           </plugin>
-
-          <plugin>
-            <groupId>org.apache.maven.plugins</groupId>
-            <artifactId>maven-deploy-plugin</artifactId>
-            <version>${maven-deploy-plugin.version}</version>
-            <inherited>false</inherited>
-            <goals>
-              <goal>deploy</goal>
-            </goals>
-            <configuration>
-              <altDeploymentRepository>
-                internal.repo::default::file://${project.build.directory}/release
-              </altDeploymentRepository>
-            </configuration>
-          </plugin>
-
-          <plugin>
-            <groupId>org.apache.maven.plugins</groupId>
-            <artifactId>maven-release-plugin</artifactId>
-            <version>${maven-release-plugin.version}</version>
-          </plugin>
-
           <plugin>
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-gpg-plugin</artifactId>
             <version>3.2.8</version>
+            <configuration>
+              <signer>bc</signer>
+              <bestPractices>true</bestPractices>
+            </configuration>
             <executions>
               <execution>
                 <id>sign-artifacts</id>
@@ -229,19 +173,17 @@
               </execution>
             </executions>
           </plugin>
-
           <plugin>
-            <groupId>org.sonatype.plugins</groupId>
-            <artifactId>nexus-staging-maven-plugin</artifactId>
-            <version>1.7.0</version>
+            <groupId>org.sonatype.central</groupId>
+            <artifactId>central-publishing-maven-plugin</artifactId>
+            <version>0.12.0</version>
             <extensions>true</extensions>
             <configuration>
-              <serverId>nexus-release</serverId>
-              <nexusUrl>https://oss.sonatype.org/</nexusUrl>
-              <autoReleaseAfterClose>true</autoReleaseAfterClose>
+              <publishingServerId>central</publishingServerId>
+              <autoPublish>false</autoPublish>
+              <waitUntil>VALIDATED</waitUntil>
             </configuration>
           </plugin>
-
         </plugins>
       </build>
     </profile>
