@@ -21,11 +21,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  sign:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment: maven-central
+    environment: gpg
     steps:
       - uses: actions/checkout@v7
         with:
@@ -35,9 +35,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-          server-id: central
-          server-username-env-var: CENTRAL_USERNAME
-          server-password-env-var: CENTRAL_PASSWORD
 
       - name: Set the release version in the runner checkout
         env:
@@ -57,14 +54,73 @@ jobs:
         env:
           MAVEN_GPG_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-          CENTRAL_USERNAME: ${{ inputs.upload && secrets.CENTRAL_USERNAME || '' }}
-          CENTRAL_PASSWORD: ${{ inputs.upload && secrets.CENTRAL_PASSWORD || '' }}
-          SKIP_UPLOAD: ${{ !inputs.upload }}
         run: |
-          : "${MAVEN_GPG_KEY:?Missing GPG_PRIVATE_KEY}"
-          : "${MAVEN_GPG_PASSPHRASE:?Missing GPG_PASSPHRASE}"
-          if [[ "$SKIP_UPLOAD" == false ]]; then
-            : "${CENTRAL_USERNAME:?Missing Central token username}"
-            : "${CENTRAL_PASSWORD:?Missing Central token password}"
+          : "${MAVEN_GPG_KEY:?Missing GPG_PRIVATE_KEY in the gpg environment}"
+          : "${MAVEN_GPG_PASSPHRASE:?Missing GPG_PASSPHRASE in the gpg environment}"
+          mvn -B -ntp -Prelease -DskipTests -DskipUpload=true deploy
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: central-bundle
+          path: target/central-publishing/central-bundle.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  stage:
+    needs: sign
+    if: inputs.upload
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: maven-central
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: central-bundle
+
+      - name: Stage the signed bundle and wait for validation
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+        run: |
+          : "${CENTRAL_USERNAME:?Missing Central token username}"
+          : "${CENTRAL_PASSWORD:?Missing Central token password}"
+          token=$(printf '%s:%s' "$CENTRAL_USERNAME" "$CENTRAL_PASSWORD" | base64 --wrap=0)
+          echo "::add-mask::$token"
+
+          central_request() {
+            printf 'header = "Authorization: Bearer %s"\n' "$token" |
+              curl --config - --fail --silent --show-error --max-time 60 --request POST "$@"
+          }
+
+          api=https://central.sonatype.com/api/v1/publisher
+          deployment=$(central_request --form 'bundle=@central-bundle.zip;type=application/octet-stream' \
+            "$api/upload?publishingType=USER_MANAGED")
+          if [[ ! "$deployment" =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]]; then
+            echo "::error::Central did not return a deployment ID"
+            exit 1
           fi
-          mvn -B -ntp -Prelease -DskipTests -DskipUpload="$SKIP_UPLOAD" deploy
+          echo "Central deployment ID: $deployment" >> "$GITHUB_STEP_SUMMARY"
+
+          for attempt in {1..60}; do
+            status=$(central_request "$api/status?id=$deployment")
+            state=$(jq --raw-output --exit-status '.deploymentState' <<< "$status")
+            echo "Central deployment state: $state"
+            case "$state" in
+              VALIDATED|PUBLISHING|PUBLISHED)
+                exit 0
+                ;;
+              FAILED)
+                jq '.errors' <<< "$status"
+                exit 1
+                ;;
+              PENDING|VALIDATING)
+                sleep 10
+                ;;
+              *)
+                echo "::error::Unexpected Central deployment state: $state"
+                exit 1
+                ;;
+            esac
+          done
+          echo "::error::Central validation timed out. Check the deployment in Central Portal."
+          exit 1
