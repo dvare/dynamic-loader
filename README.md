@@ -30,31 +30,7 @@ public class SourceTest {
 ```
 
 
-## Current version
-
-* The current stable version is `3.2`
-* The current snapshot version is `3.3-SNAPSHOT`
-
-In order to use snapshot versions, you need to add the following maven repository in your `pom.xml`:
-
-```xml
-<repository>
-    <id>ossrh</id>
-    <url>https://oss.sonatype.org/content/repositories/snapshots</url>
-</repository>
-```
- Maven dependency:
-
-```xml
-
-<dependencies>
-        <dependency>
-            <groupId>org.dvare</groupId>
-            <artifactId>dynamic-loader</artifactId>
-            <version>3.2</version>
-        </dependency>
-    <dependencies>
-```
+[Maven Central](https://central.sonatype.com/artifact/org.dvare/dynamic-loader)
 
 ## License
 
