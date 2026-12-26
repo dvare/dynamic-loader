@@ -36,8 +36,8 @@ jobs:
           distribution: temurin
           java-version: '21'
           server-id: central
-          server-username: CENTRAL_USERNAME
-          server-password: CENTRAL_PASSWORD
+          server-username-env-var: CENTRAL_USERNAME
+          server-password-env-var: CENTRAL_PASSWORD
 
       - name: Set the release version in the runner checkout
         env:
