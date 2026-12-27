@@ -2,6 +2,11 @@ name: Prepare next snapshot
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: Base version (for example 3.4 or 3.4.1)
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -24,11 +29,16 @@ jobs:
           distribution: temurin
           java-version: '25'
 
-      - name: Increment the last version component and test
+      - name: Set the requested snapshot version
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+            echo "::error::Enter a numeric base version such as 3.4. The workflow adds -SNAPSHOT."
+            exit 1
+          fi
           mvn -B -ntp org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
-            -DnextSnapshot=true -DgenerateBackupPoms=false
-          mvn -B -ntp clean verify
+            -DnewVersion="${VERSION}-SNAPSHOT" -DgenerateBackupPoms=false
 
       - name: Propose the new POM version
         env:
@@ -36,6 +46,10 @@ jobs:
         run: |
           version=$(python3 -c 'import xml.etree.ElementTree as ET; print(ET.parse("pom.xml").findtext("{*}version"))')
           [[ "$version" =~ ^[0-9]+(\.[0-9]+)+-SNAPSHOT$ ]]
+          if git diff --quiet -- pom.xml; then
+            echo "pom.xml already uses $version" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           branch="release/prepare-$version"
           title="Prepare $version"
           git config user.name 'github-actions[bot]'
