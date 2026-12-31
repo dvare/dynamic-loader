@@ -6,7 +6,9 @@ import org.dvare.dynamic.exceptions.DynamicCompilerException;
 import org.junit.jupiter.api.Test;
 
 import javax.tools.Diagnostic;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class CompilerDiagnosticTest {
     @Test
@@ -14,17 +16,20 @@ class CompilerDiagnosticTest {
         try (DynamicCompiler compiler = new DynamicCompiler()) {
             compiler.addSource("Broken", "public class Broken {\n    int value = ;\n}");
             DynamicCompilerException error = assertThrows(DynamicCompilerException.class, compiler::build);
+            assertThat(error.getDiagnostics()).first().satisfies(problem -> {
+                assertThat(problem)
+                        .extracting(CompilerDiagnostic::kind, CompilerDiagnostic::line, CompilerDiagnostic::column)
+                        .containsExactly(Diagnostic.Kind.ERROR, 2L, 17L);
+                assertThat(problem.source()).endsWith("Broken.java");
+                assertThat(problem.message()).isNotBlank();
+            });
             CompilerDiagnostic problem = error.getDiagnostics().get(0);
-            assertEquals(Diagnostic.Kind.ERROR, problem.kind());
-            assertTrue(problem.source().endsWith("Broken.java"));
-            assertEquals(2, problem.line());
-            assertEquals(17, problem.column());
-            assertFalse(problem.message().isBlank());
-            assertEquals(error.getDiagnostics(), compiler.getDiagnostics());
+            assertThat(compiler.getDiagnostics()).containsExactlyElementsOf(error.getDiagnostics());
             compiler.addSource("Fixed", "public class Fixed {}");
-            assertNotNull(compiler.build().get("Fixed"));
-            assertTrue(compiler.getDiagnostics().isEmpty());
-            assertEquals(problem, error.getDiagnostics().get(0));
+            assertThat(compiler.build()).hasEntrySatisfying("Fixed",
+                    compiled -> assertThat(compiled).isNotNull());
+            assertThat(compiler.getDiagnostics()).isEmpty();
+            assertThat(error.getDiagnostics()).first().isEqualTo(problem);
         }
     }
 
