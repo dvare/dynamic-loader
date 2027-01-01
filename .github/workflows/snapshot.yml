@@ -29,6 +29,17 @@ jobs:
           server-username-env-var: CENTRAL_USERNAME
           server-password-env-var: CENTRAL_PASSWORD
 
+      - name: Cache Maven dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.m2/repository
+            !~/.m2/repository/org/dvare/dynamic-loader
+          key: maven-${{ runner.os }}-snapshot-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-snapshot-
+            maven-${{ runner.os }}-
+
       - name: Check snapshot version and run tests
         run: |
           version=$(python3 -c 'import xml.etree.ElementTree as ET; print(ET.parse("pom.xml").findtext("{*}version"))')

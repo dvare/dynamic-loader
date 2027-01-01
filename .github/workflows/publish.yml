@@ -36,6 +36,17 @@ jobs:
           distribution: temurin
           java-version: '25'
 
+      - name: Cache Maven dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.m2/repository
+            !~/.m2/repository/org/dvare/dynamic-loader
+          key: maven-${{ runner.os }}-publish-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-publish-
+            maven-${{ runner.os }}-
+
       - name: Set the release version in the runner checkout
         env:
           VERSION: ${{ inputs.version }}
