@@ -25,6 +25,7 @@ package org.dvare.dynamic.resources;
 
 import javax.tools.SimpleJavaFileObject;
 import java.io.ByteArrayOutputStream;
+import java.io.ByteArrayInputStream;
 import java.io.OutputStream;
 import java.net.URI;
 
@@ -52,6 +53,12 @@ public class MemoryByteCode extends SimpleJavaFileObject {
             byteArrayOutputStream = new ByteArrayOutputStream();
         }
         return byteArrayOutputStream;
+    }
+
+    /** Expose a previous build to javac without writing files. */
+    @Override
+    public ByteArrayInputStream openInputStream() {
+        return new ByteArrayInputStream(getByteCode());
     }
 
     public byte[] getByteCode() {

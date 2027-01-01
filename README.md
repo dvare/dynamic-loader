@@ -1,37 +1,52 @@
-## Dynamic Loader
-Dynamic Loader is In Memory Java Compiler and classpath loader which enables to compile both java file and code string in memory and also provide support to load supportive jars in classpath which need to compile the dynamic code.
+# Dynamic Loader
 
-## Example
+Compile Java strings and source trees in memory on JDK 17 or later. Load generated classes, invoke them through a shared interface, or export them to a directory or JAR.
 
-##### In Memory Compilation..
+## Compile and run
 
 ```java
-public class SourceTest {
+import java.util.function.IntSupplier;
+import org.dvare.dynamic.compiler.DynamicCompiler;
 
-    @Test
-    public void sourceCodeTest() throws Exception {
-        
-        StringBuilder sourceCode = new StringBuilder();
-        sourceCode.append("package org.dvare.dynamic;\n");
-        sourceCode.append("public class SourceTestClass {\n");
-        sourceCode.append("   public String testMethod() { return \"inside test method\"; }");
-        sourceCode.append("}");
-
-        DynamicCompiler dynamicCompiler = new DynamicCompiler();
-
-        
-        dynamicCompiler.addSource("org.dvare.dynamic.SourceTestClass", sourceCode.toString());
-        Map<String, Class<?>> compiled = dynamicCompiler.build();
-        Class<?> aClass = compiled.get("org.dvare.dynamic.SourceTestClass");
-        Assert.assertNotNull(aClass);
-        Assert.assertEquals(1, aClass.getDeclaredMethods().length);
+public class Example {
+    public static void main(String[] args) throws Exception {
+        try (DynamicCompiler compiler = new DynamicCompiler()) {
+            compiler.setRelease(17);
+            compiler.addSource("Price", "public record Price(int value) {}");
+            compiler.build();
+            compiler.addSource("Total", """
+                    public class Total implements java.util.function.IntSupplier {
+                        public int getAsInt() { return new Price(42).value(); }
+                    }
+                    """);
+            IntSupplier total = compiler.newInstance("Total", IntSupplier.class);
+            System.out.println(total.getAsInt()); // 42
         }
     }
+}
 ```
 
+For one class, use `DynamicCompiler.compile("Point", "public record Point(int x) {}")`. For multiple builds, `build()` returns all generated classes and throws `DynamicCompilerException` on compilation failure. Each successful batch adds new names. An empty build returns the current classes.
 
-[Maven Central](https://central.sonatype.com/artifact/org.dvare/dynamic-loader)
+## Compile a directory and export a JAR
 
-## License
+```java
+try (DynamicCompiler compiler = new DynamicCompiler()) {
+    compiler.addClasspath(Path.of("libs/pricing.jar"));
+    compiler.addSourceDirectory(Path.of("src/rules"));
+    CompilationResult result = compiler.compile();
+    if (result.isSuccessful()) {
+        result.writeToDirectory(Path.of("target/rules"));
+        result.writeToJar(Path.of("target/rules.jar"));
+    } else {
+        result.getDiagnostics().forEach(System.err::println);
+        throw result.getFailure();
+    }
+}
+```
 
-[MIT License](LICENSE)
+Import `java.nio.file.Path` and `org.dvare.dynamic.compiler.CompilationResult` for this example. Exports include nested classes and exclude external dependencies. The legacy constructor with `writeClassFile=true` writes to `target/dynamic-classes`.
+
+Use trusted Java sources only. Compiled code runs with the application's permissions.
+
+[Maven Central](https://central.sonatype.com/artifact/org.dvare/dynamic-loader) · [MIT License](LICENSE)

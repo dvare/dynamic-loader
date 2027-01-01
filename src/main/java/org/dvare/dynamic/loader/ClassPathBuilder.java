@@ -7,8 +7,7 @@ import java.io.File;
 import java.net.JarURLConnection;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -33,8 +32,9 @@ public class ClassPathBuilder {
                         if (url.openConnection() instanceof JarURLConnection) {
                             paths.add(url.toString());
                         } else {
-                            String decodedPath = URLDecoder.decode(url.getPath(), StandardCharsets.UTF_8.toString());
-                            paths.add(new File(decodedPath).getAbsolutePath());
+                            if ("file".equals(url.getProtocol())) {
+                                paths.add(new File(URI.create(url.toExternalForm())).getAbsolutePath());
+                            }
                         }
                     }
                 }
