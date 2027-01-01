@@ -9,7 +9,7 @@ on:
         required: true
         type: string
       upload:
-        description: Upload to Central for validation and manual publication
+        description: Stage in Central, create a Git tag and draft a GitHub release for manual publication
         type: boolean
         default: false
 
@@ -135,3 +135,37 @@ jobs:
           done
           echo "::error::Central validation timed out. Check the deployment in Central Portal."
           exit 1
+
+  draft-release:
+    needs: stage
+    if: inputs.upload && needs.stage.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Tag the build commit and draft GitHub release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: V${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          ref="refs/tags/$TAG"
+          sha=$(gh api "$repo/git/matching-refs/tags/$TAG" |
+            jq -r --arg ref "$ref" '.[] | select(.ref == $ref) | .object.sha')
+          if [[ -z "$sha" ]]; then
+            gh api "$repo/git/refs" -f ref="$ref" -f sha="$GITHUB_SHA" --silent
+          elif [[ "$sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $TAG already exists on a different Git object."
+            exit 1
+          fi
+
+          # Preserve edited drafts and published releases on retries.
+          releases=$(gh api --paginate "$repo/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$TAG" <<< "$releases"; then
+            echo "Keeping the existing release for $TAG."
+            exit 0
+          fi
+
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$TAG" --draft --generate-notes >> "$GITHUB_STEP_SUMMARY"
