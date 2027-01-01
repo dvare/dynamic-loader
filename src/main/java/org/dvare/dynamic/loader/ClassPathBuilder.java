@@ -1,50 +1,44 @@
 package org.dvare.dynamic.loader;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.io.File;
 import java.net.JarURLConnection;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.net.URI;
-import java.util.ArrayList;
-import java.util.List;
+import java.nio.file.Path;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 public class ClassPathBuilder {
-    private static final Logger log = LoggerFactory.getLogger(ClassPathBuilder.class);
-
-    public final static String pathSeparator = System.getProperty("path.separator");
+    public static final String pathSeparator = File.pathSeparator;
 
     public String getClassPath() {
-        return System
-                .getProperty("java.class.path");
+        return System.getProperty("java.class.path", "");
     }
 
-    public String getClassPath(URLClassLoader cl) {
-        List<String> paths = new ArrayList<>();
-        try {
-
-            ClassLoader c = cl;
-            while (c instanceof URLClassLoader) {
-                for (URL url : ((URLClassLoader) c).getURLs()) {
-                    if (url.getProtocol() != null) {
-                        if (url.openConnection() instanceof JarURLConnection) {
-                            paths.add(url.toString());
-                        } else {
-                            if ("file".equals(url.getProtocol())) {
-                                paths.add(new File(URI.create(url.toExternalForm())).getAbsolutePath());
-                            }
-                        }
-                    }
-                }
-                c = c.getParent();
-            }
-
-        } catch (Exception e) {
-            log.error(e.getMessage(), e);
-        }
+    /** Preserve parent-first lookup and decode file URLs without treating plus signs as spaces. */
+    public String getClassPath(URLClassLoader loader) {
+        Set<String> paths = new LinkedHashSet<>();
+        collect(loader, paths);
         return String.join(pathSeparator, paths);
     }
 
+    /** Add only local class directories and JARs that javac can read. */
+    private void collect(ClassLoader loader, Set<String> paths) {
+        if (loader == ClassLoader.getSystemClassLoader()) {
+            paths.add(getClassPath());
+        } else if (loader instanceof URLClassLoader urls) {
+            collect(urls.getParent(), paths);
+            for (URL entry : urls.getURLs()) {
+                try {
+                    URL file = "jar".equals(entry.getProtocol())
+                            ? ((JarURLConnection) entry.openConnection()).getJarFileURL() : entry;
+                    if ("file".equals(file.getProtocol())) {
+                        paths.add(Path.of(file.toURI()).toString());
+                    }
+                } catch (java.io.IOException | java.net.URISyntaxException e) {
+                    throw new IllegalArgumentException("Invalid classpath URL: " + entry, e);
+                }
+            }
+        }
+    }
 }

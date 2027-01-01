@@ -31,45 +31,117 @@ import org.dvare.dynamic.resources.DynamicClassLoader;
 import org.dvare.dynamic.resources.DynamicJavaFileManager;
 import org.dvare.dynamic.resources.StringSource;
 
+import javax.lang.model.SourceVersion;
 import javax.tools.*;
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.net.URL;
-import java.net.URLClassLoader;
 import java.util.*;
 import java.util.stream.Stream;
 
+/** A mutable compilation session. Use one per thread and close it after its instances finish. */
 public class DynamicCompiler implements AutoCloseable {
     private List<CompilerDiagnostic> diagnostics = List.of();
     private boolean closed;
+
+    private Integer release;
+    private final JavaCompiler javaCompiler;
+    private final StandardJavaFileManager standardFileManager;
+    private final List<String> options = new ArrayList<>();
+    private DynamicClassLoader classLoader;
+    private final boolean writeClassFile;
+    private final Set<DynamicClassLoader> retired = Collections.newSetFromMap(new WeakHashMap<>());
+    private final List<JavaFileObject> sources = new ArrayList<>();
+    private final Map<String, StringSource> replacements = new HashMap<>();
+    private final CompilationCache cache = new CompilationCache();
+
+    private final List<JavaFileObject> compilationUnits = new ArrayList<>();
+    private final List<Diagnostic<? extends JavaFileObject>> errors = new ArrayList<>();
+    private final List<Diagnostic<? extends JavaFileObject>> warnings = new ArrayList<>();
+    private String classpath;
 
     public List<CompilerDiagnostic> getDiagnostics() {
         return diagnostics;
     }
 
     @Override
-    public void close() throws java.io.IOException {
+    public void close() throws IOException {
         if (!closed) {
             closed = true;
-            try (DynamicClassLoader loader = classLoader) {
-                standardFileManager.close();
+            cache.clear();
+            sources.clear();
+            replacements.clear();
+            compilationUnits.clear();
+            try (DynamicClassLoader loader = classLoader; StandardJavaFileManager files = standardFileManager) {
+                closeRetiredLoaders();
             }
         }
     }
 
-    private Integer release;
-    private final JavaCompiler javaCompiler;
-    private final StandardJavaFileManager standardFileManager;
-    private final List<String> options = new ArrayList<>();
-    private final DynamicClassLoader classLoader;
+    /** Close still-reachable generations, collecting any failures. */
+    private void closeRetiredLoaders() throws IOException {
+        IOException failure = null;
+        for (DynamicClassLoader old : List.copyOf(retired)) {
+            try {
+                old.close();
+            } catch (IOException exception) {
+                if (failure == null) {
+                    failure = exception;
+                } else {
+                    failure.addSuppressed(exception);
+                }
+            }
+        }
+        retired.clear();
+        if (failure != null) {
+            throw failure;
+        }
+    }
 
-    private final Collection<JavaFileObject> compilationUnits = new ArrayList<>();
-    private final List<Diagnostic<? extends JavaFileObject>> errors = new ArrayList<>();
-    private final List<Diagnostic<? extends JavaFileObject>> warnings = new ArrayList<>();
-    private String classpath;
+    /** Start with the Java platform only. Add dependencies explicitly with addClasspath. */
+    public static DynamicCompiler isolated() throws IOException {
+        DynamicCompiler compiler = new DynamicCompiler(ClassLoader.getPlatformClassLoader());
+        compiler.classpath = "";
+        compiler.standardFileManager.setLocation(StandardLocation.CLASS_PATH, List.of());
+        return compiler;
+    }
+
+    /** Allow up to this many successful string builds to be reused. Zero disables caching. */
+    public void setCacheCapacity(int capacity) {
+        requireOpen();
+        cache.configure(capacity);
+    }
+
+    /** Invalidate cached bytecode, for example after replacing a dependency on disk. */
+    public void clearCache() {
+        cache.clear();
+    }
+
+    /** Return the number of builds served from cached bytecode. */
+    public long getCacheHits() {
+        return cache.hits();
+    }
+
+    /** Queue a replacement for a named string source. The next build recompiles its dependents. */
+    public void replaceSource(String name, String source) {
+        requireOpen();
+        boolean known = sources.stream().anyMatch(file ->
+                file instanceof StringSource text && text.getClassName().equals(name));
+        if (!known) {
+            throw new IllegalArgumentException("Unknown string source: " + name);
+        }
+        replacements.put(name, new StringSource(name, Objects.requireNonNull(source)));
+    }
+
+    /** Recompile the complete source set in a new loader, retaining the last good generation on failure. */
+    public Map<String, Class<?>> rebuild() throws DynamicCompilerException {
+        return runBuild(true);
+    }
 
     public DynamicCompiler() {
         this(Thread.currentThread().getContextClassLoader());
@@ -94,6 +166,7 @@ public class DynamicCompiler implements AutoCloseable {
         classpath = classLoader instanceof URLClassLoader parent
                 ? builder.getClassPath(parent) : builder.getClassPath();
         this.javaCompiler = javaCompiler;
+        this.writeClassFile = writeClassFile;
         this.standardFileManager = javaCompiler.getStandardFileManager(null, null, null);
         this.classLoader = new DynamicClassLoader(new URL[0], classLoader, writeClassFile);
 
@@ -104,20 +177,22 @@ public class DynamicCompiler implements AutoCloseable {
     }
 
     public void addSource(File sourceFile) {
+        requireOpen();
         Iterable<? extends JavaFileObject> compilationUnitsIterable =
                 standardFileManager.getJavaFileObjectsFromFiles(Collections.singletonList(sourceFile));
         for (JavaFileObject javaFileObject : compilationUnitsIterable) {
             addSource(javaFileObject);
-
         }
     }
 
     public void addSource(JavaFileObject javaFileObject) {
-        compilationUnits.add(javaFileObject);
+        requireOpen();
+        compilationUnits.add(Objects.requireNonNull(javaFileObject));
     }
 
     /** Queue all Java sources under a directory in a stable order. */
     public void addSourceDirectory(Path directory) throws IOException {
+        requireOpen();
         if (!Files.isDirectory(directory)) {
             throw new java.nio.file.NotDirectoryException(directory.toString());
         }
@@ -137,6 +212,8 @@ public class DynamicCompiler implements AutoCloseable {
 
     /** Resolve a JAR or class directory, including paths containing spaces. */
     public void addClasspath(Path path) throws IOException {
+        requireOpen();
+        cache.clear();
         Path entry = path.toRealPath();
         classpath = classpath.isEmpty() ? entry.toString() : classpath + File.pathSeparator + entry;
         classLoader.addURL(entry.toUri().toURL());
@@ -145,9 +222,11 @@ public class DynamicCompiler implements AutoCloseable {
     /** Select the javac language, bytecode and platform API version for subsequent builds. */
     public void setRelease(int version) {
         if (version < 7 || version > Runtime.version().feature() ||
-                !javaCompiler.getSourceVersions().contains(javax.lang.model.SourceVersion.valueOf("RELEASE_" + version))) {
+                !javaCompiler.getSourceVersions().contains(SourceVersion.valueOf("RELEASE_" + version))) {
             throw new IllegalArgumentException("Invalid Java release: " + version);
         }
+        requireOpen();
+        cache.clear();
         release = version;
     }
 
@@ -186,47 +265,104 @@ public class DynamicCompiler implements AutoCloseable {
         }
     }
 
-    /**
-     * <p> possibility to add javac options
-     *
-     * @param compilerOption      javac option key
-     * @param compilerOptionValue javac option value
-     */
+    /** Add a javac option and invalidate previously compiled cache entries. */
     public void addCompilerOption(DynamicCompilerOption compilerOption, String compilerOptionValue) throws ArgumentNullException {
-        if (compilerOption == null) {
-            throw new ArgumentNullException("Option key is empty");
+        if (compilerOption == null || compilerOptionValue == null) {
+            throw new ArgumentNullException("Compiler option and value are required");
         }
+        requireOpen();
+        cache.clear();
         options.add(compilerOption.toString());
         options.add(compilerOptionValue);
     }
 
+    /** JDK 17 is the minimum runtime. Kept for callers compiled against older releases. */
+    @Deprecated
     public static boolean isJava9OrAbove() {
-        return Runtime.version().feature() >= 9;
+        return true;
     }
 
+    /** Compile pending sources, reloading the whole generation when replacements are queued. */
     public Map<String, Class<?>> build() throws DynamicCompilerException {
+        return runBuild(!replacements.isEmpty());
+    }
 
+    /** Prevent mutation or compilation once resources have been closed. */
+    private void requireOpen() {
         if (closed) {
             throw new IllegalStateException("Compiler is closed");
         }
+    }
+
+    /** Clear pending changes even when javac rejects the batch. */
+    private Map<String, Class<?>> runBuild(boolean reload) throws DynamicCompilerException {
+        requireOpen();
         diagnostics = List.of();
         errors.clear();
         warnings.clear();
-
         try {
-            if (!compilationUnits.isEmpty()) {
-                compileBatch();
+            if (reload) {
+                return reloadSources();
             }
-            return classLoader.getClasses();
-        } catch (LinkageError | ClassNotFoundException | IllegalArgumentException | IllegalStateException | java.io.UncheckedIOException e) {
+            Map<String, Class<?>> classes = compileInto(classLoader, compilationUnits, sources.isEmpty());
+            sources.addAll(compilationUnits);
+            return classes;
+        } catch (LinkageError | ClassNotFoundException | IOException | IllegalArgumentException
+                 | IllegalStateException | UncheckedIOException e) {
             throw new DynamicCompilerException(e);
         } finally {
             compilationUnits.clear();
+            replacements.clear();
         }
     }
 
+    /** Publish a candidate loader only after all its classes have loaded successfully. */
+    private Map<String, Class<?>> reloadSources() throws IOException, DynamicCompilerException, ClassNotFoundException {
+        List<JavaFileObject> next = new ArrayList<>();
+        for (JavaFileObject source : sources) {
+            if (source instanceof StringSource text) {
+                source = replacements.getOrDefault(text.getClassName(), text);
+            }
+            next.add(source);
+        }
+        next.addAll(compilationUnits);
+        DynamicClassLoader candidate = new DynamicClassLoader(classLoader.getURLs(), classLoader.getParent(), writeClassFile);
+        try {
+            Map<String, Class<?>> classes = compileInto(candidate, next, true);
+            retired.add(classLoader);
+            classLoader = candidate;
+            sources.clear();
+            sources.addAll(next);
+            return classes;
+        } finally {
+            if (candidate != classLoader) {
+                candidate.close();
+            }
+        }
+    }
+
+    /** Incremental batches depend on existing bytecode and always bypass the cache. */
+    private Map<String, Class<?>> compileInto(DynamicClassLoader loader, List<JavaFileObject> batch,
+                                              boolean complete) throws IOException, DynamicCompilerException, ClassNotFoundException {
+        if (batch.isEmpty()) {
+            return loader.getClasses();
+        }
+        Map<String, String> key = complete ? cache.key(batch) : Map.of();
+        Map<String, byte[]> cached = cache.lookup(key);
+        if (cached != null) {
+            loader.restore(cached);
+        } else {
+            compileBatch(loader, batch);
+        }
+        Map<String, Class<?>> classes = loader.getClasses();
+        if (cached == null && !key.isEmpty() && diagnostics.isEmpty()) {
+            cache.store(key, loader.snapshot());
+        }
+        return classes;
+    }
+
     /** Run javac once and discard outputs when any source fails. */
-    private void compileBatch() throws DynamicCompilerException {
+    private void compileBatch(DynamicClassLoader loader, List<JavaFileObject> batch) throws DynamicCompilerException {
         List<String> buildOptions = new ArrayList<>(options);
         if (release != null) {
             buildOptions.addAll(List.of("--release", release.toString()));
@@ -234,9 +370,9 @@ public class DynamicCompiler implements AutoCloseable {
         if (!classpath.isBlank()) {
             buildOptions.addAll(List.of("-classpath", classpath));
         }
-        DynamicJavaFileManager files = new DynamicJavaFileManager(standardFileManager, classLoader);
+        DynamicJavaFileManager files = new DynamicJavaFileManager(standardFileManager, loader);
         DiagnosticCollector<JavaFileObject> collector = new DiagnosticCollector<>();
-        boolean success = javaCompiler.getTask(null, files, collector, buildOptions, null, compilationUnits).call();
+        boolean success = javaCompiler.getTask(null, files, collector, buildOptions, null, batch).call();
         diagnostics = collector.getDiagnostics().stream().map(CompilerDiagnostic::from).toList();
         for (Diagnostic<? extends JavaFileObject> diagnostic : collector.getDiagnostics()) {
             if (diagnostic.getKind() == Diagnostic.Kind.ERROR) {
@@ -280,7 +416,9 @@ public class DynamicCompiler implements AutoCloseable {
     }
 
     public void setClasspath(String classpath) {
-        this.classpath = classpath;
+        requireOpen();
+        cache.clear();
+        this.classpath = Objects.requireNonNull(classpath);
     }
 
 
