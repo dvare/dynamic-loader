@@ -14,7 +14,6 @@ public class MemoryFileManager extends ForwardingJavaFileManager<JavaFileManager
     public MemoryFileManager(JavaFileManager standardJavaFileManager, DynamicClassLoader classLoader) {
         super(standardJavaFileManager);
         this.classLoader = classLoader;
-        classLoader.getRamFileSystem().put(new LocationAndKind(StandardLocation.CLASS_OUTPUT, Kind.CLASS), new HashMap<>());
         finder = new JavaClassesFinder(classLoader);
     }
 
@@ -72,7 +71,7 @@ public class MemoryFileManager extends ForwardingJavaFileManager<JavaFileManager
         if (name.indexOf('.') > -1) {
             packageName = name.substring(0, name.lastIndexOf('.'));
         }
-        if (recurse ? packageName.startsWith(pkg) : packageName.equals(pkg)) {
+        if (recurse ? pkg.isEmpty() || packageName.equals(pkg) || packageName.startsWith(pkg + ".") : packageName.equals(pkg)) {
             JavaFileObject candidate = entry.getValue();
             if (kinds.contains(candidate.getKind())) {
                 return candidate;
@@ -95,19 +94,12 @@ public class MemoryFileManager extends ForwardingJavaFileManager<JavaFileManager
 
     @Override
     public String inferBinaryName(Location location, JavaFileObject file) {
-        if (location == StandardLocation.SOURCE_PATH) {
-            return null;
+        if (file instanceof MemoryByteCode code) {
+            return code.getClassName();
         }
-        String fileName = file.getName();
-        String classname;
-        if (!fileName.contains(".jar!")) {
-            classname = fileName.replace('/', '.').replace('\\', '.');
-        } else {
-            classname = fileName.substring(0, fileName.indexOf(".jar!") + 5) + (fileName.substring(fileName.indexOf(".jar!") + 5).replace('/', '.').replace('\\', '.'));
+        if (file instanceof CompiledByteCode code) {
+            return code.binaryName();
         }
-
-        classname = classname.substring(0, classname.lastIndexOf(".class"));
-        return classname;
+        return super.inferBinaryName(location, file);
     }
-
 }

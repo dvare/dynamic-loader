@@ -23,64 +23,42 @@ THE SOFTWARE.*/
 
 package org.dvare.dynamic.resources;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import javax.tools.FileObject;
 import javax.tools.JavaFileManager;
 import javax.tools.JavaFileObject;
-import java.util.ArrayList;
-import java.util.List;
+import java.io.IOException;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 public class DynamicJavaFileManager extends MemoryFileManager {
-    private static final Logger log = LoggerFactory.getLogger(DynamicJavaFileManager.class);
     private final DynamicClassLoader classLoader;
-    private final List<MemoryByteCode> byteCodes = new ArrayList<>();
-
+    private final ClassLoader compilerView;
+    private final Map<String, MemoryByteCode> outputs = new LinkedHashMap<>();
 
     public DynamicJavaFileManager(JavaFileManager fileManager, DynamicClassLoader classLoader) {
         super(fileManager, classLoader);
         this.classLoader = classLoader;
-
+        // javac may close a URLClassLoader after annotation processing. Keep the runtime loader open.
+        compilerView = new ClassLoader(classLoader) { };
     }
 
-
+    /** Stage class files until javac completes the entire batch. */
     @Override
-    public JavaFileObject getJavaFileForOutput(Location location, String className, JavaFileObject.Kind kind, FileObject sibling) {
-
-       /*
-        LocationAndKind key = new LocationAndKind(location, kind);
-        if (classLoader.getRamFileSystem().containsKey(key)) {
-            JavaFileObject  javaFileObject = classLoader.getRamFileSystem().get(key).get(className);
-            if (javaFileObject != null) {
-                return javaFileObject;
-            }
+    public JavaFileObject getJavaFileForOutput(Location location, String className, JavaFileObject.Kind kind,
+                                               FileObject sibling) throws IOException {
+        if (kind != JavaFileObject.Kind.CLASS) {
+            return super.getJavaFileForOutput(location, className, kind, sibling);
         }
-*/
-
-        for (MemoryByteCode byteCode : byteCodes) {
-            if (byteCode.getClassName().equals(className)) {
-                return byteCode;
-            }
-        }
-
-        try {
-            MemoryByteCode innerClass = new MemoryByteCode(className);
-            byteCodes.add(innerClass);
-            classLoader.registerCompiledSource(innerClass);
-            return innerClass;
-
-        } catch (Exception e) {
-            log.error(e.getMessage(), e);
-        }
-
-
-        return null;
+        return outputs.computeIfAbsent(className, MemoryByteCode::new);
     }
 
+    /** Publish all outputs together after successful compilation. */
+    public void commit() {
+        classLoader.install(outputs);
+    }
 
     @Override
     public ClassLoader getClassLoader(Location location) {
-        return classLoader;
+        return compilerView;
     }
 }

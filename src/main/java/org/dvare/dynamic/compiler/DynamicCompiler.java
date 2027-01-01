@@ -30,12 +30,13 @@ import org.dvare.dynamic.loader.ClassPathBuilder;
 import org.dvare.dynamic.resources.DynamicClassLoader;
 import org.dvare.dynamic.resources.DynamicJavaFileManager;
 import org.dvare.dynamic.resources.StringSource;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import javax.tools.*;
 import java.io.File;
-import java.net.MalformedURLException;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.*;
@@ -59,7 +60,7 @@ public class DynamicCompiler implements AutoCloseable {
         }
     }
 
-    private static final Logger log = LoggerFactory.getLogger(DynamicCompiler.class);
+    private Integer release;
     private final JavaCompiler javaCompiler;
     private final StandardJavaFileManager standardFileManager;
     private final List<String> options = new ArrayList<>();
@@ -89,23 +90,12 @@ public class DynamicCompiler implements AutoCloseable {
         }
 
         options.add("-Xlint:unchecked");
-        URL[] urls = new URL[0];
-        if (classLoader instanceof URLClassLoader) {
-            this.classpath = new ClassPathBuilder().getClassPath((URLClassLoader) classLoader);
-        } else {
-            this.classpath = new ClassPathBuilder().getClassPath();
-            urls = Stream.of(classpath.split(ClassPathBuilder.pathSeparator)).map(path -> {
-                try {
-                    return new URL(path);
-                } catch (MalformedURLException ignored) {
-                }
-                return null;
-            }).filter(Objects::nonNull).toArray(URL[]::new);
-        }
-
+        ClassPathBuilder builder = new ClassPathBuilder();
+        classpath = classLoader instanceof URLClassLoader parent
+                ? builder.getClassPath(parent) : builder.getClassPath();
         this.javaCompiler = javaCompiler;
         this.standardFileManager = javaCompiler.getStandardFileManager(null, null, null);
-        this.classLoader = new DynamicClassLoader(urls, classLoader, writeClassFile);
+        this.classLoader = new DynamicClassLoader(new URL[0], classLoader, writeClassFile);
 
     }
 
@@ -126,37 +116,88 @@ public class DynamicCompiler implements AutoCloseable {
         compilationUnits.add(javaFileObject);
     }
 
-    /**
-     * <p> possibility to add class and jar into classpath
-     *
-     * @param path String
-     */
+    /** Queue all Java sources under a directory in a stable order. */
+    public void addSourceDirectory(Path directory) throws IOException {
+        if (!Files.isDirectory(directory)) {
+            throw new java.nio.file.NotDirectoryException(directory.toString());
+        }
+        try (Stream<Path> paths = Files.walk(directory)) {
+            paths.filter(Files::isRegularFile).filter(path -> path.toString().endsWith(".java"))
+                    .sorted().forEach(path -> addSource(path.toFile()));
+        }
+    }
+
+    /** Add a local URL to both compilation and runtime lookup. */
     public void addClasspath(URL path) throws Exception {
         if (path == null) {
             throw new ArgumentNullException("path is empty");
         }
-        File file = new File(path.getFile());
-        if (file.exists()) {
-            classpath = classpath + ClassPathBuilder.pathSeparator + file.getAbsolutePath();
-            log.debug(file.getAbsolutePath());
-            this.classLoader.addURL(path);
+        addClasspath(Path.of(path.toURI()));
+    }
 
+    /** Resolve a JAR or class directory, including paths containing spaces. */
+    public void addClasspath(Path path) throws IOException {
+        Path entry = path.toRealPath();
+        classpath = classpath.isEmpty() ? entry.toString() : classpath + File.pathSeparator + entry;
+        classLoader.addURL(entry.toUri().toURL());
+    }
+
+    /** Select the javac language, bytecode and platform API version for subsequent builds. */
+    public void setRelease(int version) {
+        if (version < 7 || version > Runtime.version().feature() ||
+                !javaCompiler.getSourceVersions().contains(javax.lang.model.SourceVersion.valueOf("RELEASE_" + version))) {
+            throw new IllegalArgumentException("Invalid Java release: " + version);
         }
+        release = version;
+    }
 
+    /** Compile one named source and return its primary class. */
+    public static Class<?> compile(String name, String source) throws DynamicCompilerException, IOException {
+        try (DynamicCompiler compiler = new DynamicCompiler()) {
+            compiler.addSource(name, source);
+            return compiler.requireClass(name);
+        }
+    }
+
+    /** Build pending sources and instantiate a public no-argument constructor after checking the type. */
+    public <T> T newInstance(String name, Class<T> type) throws DynamicCompilerException, ReflectiveOperationException {
+        return requireClass(name).asSubclass(type).getConstructor().newInstance();
+    }
+
+    /** Resolve the requested class only from this compiler's generated output. */
+    private Class<?> requireClass(String name) throws DynamicCompilerException {
+        Class<?> result = build().get(name);
+        if (result == null) {
+            throw new DynamicCompilerException("Source did not produce " + name);
+        }
+        return result;
+    }
+
+    /** Return diagnostics on ordinary compilation failure without throwing. */
+    public CompilationResult compile() {
+        long start = System.nanoTime();
+        try {
+            Map<String, Class<?>> classes = build();
+            return new CompilationResult(classes, classLoader.snapshot(), diagnostics, null,
+                    Duration.ofNanos(System.nanoTime() - start));
+        } catch (DynamicCompilerException failure) {
+            return new CompilationResult(Map.of(), Map.of(), diagnostics, failure,
+                    Duration.ofNanos(System.nanoTime() - start));
+        }
     }
 
     /**
      * <p> possibility to add javac options
      *
      * @param compilerOption      javac option key
-     * @param compilerOptionVaule javac option value
+     * @param compilerOptionValue javac option value
      */
-    public void addCompilerOption(DynamicCompilerOption compilerOption, String compilerOptionVaule) throws ArgumentNullException {
+    public void addCompilerOption(DynamicCompilerOption compilerOption, String compilerOptionValue) throws ArgumentNullException {
         if (compilerOption == null) {
             throw new ArgumentNullException("Option key is empty");
         }
         options.add(compilerOption.toString());
-        options.add(compilerOptionVaule);
+        options.add(compilerOptionValue);
     }
 
     public static boolean isJava9OrAbove() {
@@ -172,57 +213,42 @@ public class DynamicCompiler implements AutoCloseable {
         errors.clear();
         warnings.clear();
 
-        List<String> buildOptions = new ArrayList<>(options);
-        if (!classpath.trim().isEmpty()) {
-            buildOptions.add("-classpath");
-            buildOptions.add(classpath);
-        }
-
-        JavaFileManager fileManager = new DynamicJavaFileManager(standardFileManager, classLoader);
-
-        DiagnosticCollector<JavaFileObject> collector = new DiagnosticCollector<>();
-        JavaCompiler.CompilationTask task = javaCompiler.getTask(null, fileManager, collector, buildOptions, null, compilationUnits);
-
-
         try {
-
             if (!compilationUnits.isEmpty()) {
-                boolean result = task.call();
-                diagnostics = collector.getDiagnostics().stream().map(CompilerDiagnostic::from).toList();
-
-                if (!result || collector.getDiagnostics().size() > 0) {
-
-                    for (Diagnostic<? extends JavaFileObject> diagnostic : collector.getDiagnostics()) {
-                        switch (diagnostic.getKind()) {
-                            case NOTE:
-                            case MANDATORY_WARNING:
-                            case WARNING:
-                                warnings.add(diagnostic);
-                                break;
-                            case OTHER:
-                            case ERROR:
-                            default:
-                                errors.add(diagnostic);
-                                break;
-                        }
-
-                    }
-
-                    if (!errors.isEmpty()) {
-                        throw new DynamicCompilerException("Compilation Error", errors);
-                    }
-                }
+                compileBatch();
             }
-
             return classLoader.getClasses();
-        } catch (ClassFormatError | ClassNotFoundException e) {
+        } catch (LinkageError | ClassNotFoundException | IllegalArgumentException | IllegalStateException | java.io.UncheckedIOException e) {
             throw new DynamicCompilerException(e);
         } finally {
             compilationUnits.clear();
-
         }
+    }
 
-
+    /** Run javac once and discard outputs when any source fails. */
+    private void compileBatch() throws DynamicCompilerException {
+        List<String> buildOptions = new ArrayList<>(options);
+        if (release != null) {
+            buildOptions.addAll(List.of("--release", release.toString()));
+        }
+        if (!classpath.isBlank()) {
+            buildOptions.addAll(List.of("-classpath", classpath));
+        }
+        DynamicJavaFileManager files = new DynamicJavaFileManager(standardFileManager, classLoader);
+        DiagnosticCollector<JavaFileObject> collector = new DiagnosticCollector<>();
+        boolean success = javaCompiler.getTask(null, files, collector, buildOptions, null, compilationUnits).call();
+        diagnostics = collector.getDiagnostics().stream().map(CompilerDiagnostic::from).toList();
+        for (Diagnostic<? extends JavaFileObject> diagnostic : collector.getDiagnostics()) {
+            if (diagnostic.getKind() == Diagnostic.Kind.ERROR) {
+                errors.add(diagnostic);
+            } else {
+                warnings.add(diagnostic);
+            }
+        }
+        if (!success || !errors.isEmpty()) {
+            throw new DynamicCompilerException("Compilation Error", errors);
+        }
+        files.commit();
     }
 
     private List<String> diagnosticToString(List<Diagnostic<? extends JavaFileObject>> diagnostics) {

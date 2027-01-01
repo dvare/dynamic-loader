@@ -36,12 +36,14 @@ class JavaClassesFinder {
     }
 
     private Collection<JavaFileObject> listUnder(String packageName, URL packageFolderURL) throws IOException {
-        File directory = new File(packageFolderURL.getFile());
-        if (directory.isDirectory()) {
-            return processDir(packageName, directory);
-        } else {
+        if ("jar".equals(packageFolderURL.getProtocol())) {
             return processJar(packageFolderURL);
         }
+        if (!"file".equals(packageFolderURL.getProtocol())) {
+            return List.of();
+        }
+        File directory = new File(URI.create(packageFolderURL.toExternalForm()));
+        return directory.isDirectory() ? processDir(packageName, directory) : List.of();
     }
 
     private List<JavaFileObject> processJar(URL packageFolderURL) throws IOException {
@@ -75,7 +77,7 @@ class JavaClassesFinder {
         if (childFiles != null) {
             for (File childFile : childFiles) {
                 if (childFile.isFile() && childFile.getName().endsWith(CLASS.extension)) {
-                    String binaryName = packageName + "." + childFile.getName();
+                    String binaryName = (packageName.isEmpty() ? "" : packageName + ".") + childFile.getName();
                     binaryName = binaryName.replaceAll(CLASS.extension + "$", "");
 
                     result.add(new CompiledByteCode(binaryName, childFile.toURI()));
