@@ -49,4 +49,10 @@ Import `java.nio.file.Path` and `org.dvare.dynamic.compiler.CompilationResult` f
 
 Use trusted Java sources only. Compiled code runs with the application's permissions.
 
+## Reloading rules
+
+Use `replaceSource("Rate", updatedSource)` followed by `rebuild()` to load a new generation. Existing instances retain their original behavior. Use `DynamicCompiler.isolated()` for explicit dependencies and `setCacheCapacity(2)` to reuse bytecode for up to two complete string builds.
+
+See [architecture and the runnable discount example](docs/architecture.md) for class loader lifetime, cache behavior and failed reloads.
+
 [Maven Central](https://central.sonatype.com/artifact/org.dvare/dynamic-loader) · [MIT License](LICENSE)
